@@ -48,8 +48,10 @@ blueprint:
       selector:
         text:
 
-mode: single
-max_exceeded: silent
+# restart, not single: the wet branch sits inside mast.page for the whole grace
+# period, and under single the dry trigger arriving in that time would be
+# dropped. Restart ends the wait and runs the dry branch, which closes the page.
+mode: restart
 
 variables:
   leak_sensor: !input leak_sensor
@@ -74,7 +76,13 @@ actions:
           - condition: trigger
             id: wet
         sequence:
+          # A page that cannot be sent (no internet, Mast down, the channel
+          # paused) must not stop the run, or the valve never closes. answer
+          # is left undefined then. Whenever mast.page did not wait (it
+          # failed, or nobody was paged), the grace period is waited out here
+          # so a sensor that dries in that time still keeps the water on.
           - action: mast.page
+            continue_on_error: true
             data:
               config_entry_id: !input channel
               title: "Water detected in {{ where }}"
@@ -93,12 +101,31 @@ actions:
             response_variable: answer
           - if:
               - condition: template
-                value_template: "{{ not answer.acknowledged }}"
+                value_template: "{{ answer is not defined or not answer.waited }}"
             then:
-              - action: homeassistant.turn_off
-                target:
-                  entity_id: !input valve
+              - delay:
+                  seconds: "{{ grace }}"
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ (answer is not defined or not answer.acknowledged)
+                     and not is_state(leak_sensor, 'off') }}
+            then:
+              # homeassistant.turn_off does nothing for a valve entity, so each
+              # domain gets its own close action.
+              - if:
+                  - condition: template
+                    value_template: "{{ valve.split('.')[0] == 'valve' }}"
+                then:
+                  - action: valve.close_valve
+                    target:
+                      entity_id: "{{ valve }}"
+                else:
+                  - action: switch.turn_off
+                    target:
+                      entity_id: "{{ valve }}"
               - action: mast.send
+                continue_on_error: true
                 data:
                   config_entry_id: !input channel
                   title: "Main valve closed"

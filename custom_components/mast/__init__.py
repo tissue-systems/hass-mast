@@ -63,6 +63,7 @@ from .const import (
     SERVICE_RESOLVE,
     SERVICE_SEND,
     SERVICE_STATUS,
+    TERMINAL_STATES,
 )
 from .watcher import MastWatcher
 
@@ -262,6 +263,23 @@ def _translate(err: MastError) -> HomeAssistantError:
     return HomeAssistantError(str(err))
 
 
+async def _folded_onto_settled(data: MastData, message_id: str) -> bool:
+    """Whether a deduped send landed on a message that is already settled.
+
+    A page this instance is still watching is open by definition, and joining
+    its wait is the right answer to a repeat. Anything else is read once: if
+    the read fails, the page is tracked as usual and the poll finds out.
+    """
+    if any(page.message_id == message_id for page in data.watcher.open_pages):
+        return False
+    try:
+        record = await data.client.status(message_id)
+    except MastError as err:
+        _LOGGER.debug("Mast status read for %s failed: %s", message_id, err)
+        return False
+    return record.get("state") in TERMINAL_STATES
+
+
 def _async_register_services(hass: HomeAssistant) -> None:
     """Register the Mast actions once, however many channels are configured."""
     if hass.services.has_service(DOMAIN, SERVICE_SEND):
@@ -299,6 +317,19 @@ def _async_register_services(hass: HomeAssistant) -> None:
         if not message_id or state in ("muted", "suppressed"):
             # Mast suppressed the message, so nobody was interrupted and no
             # acknowledgement is coming. There is nothing to wait for.
+            return {
+                "id": message_id,
+                "state": state,
+                "acknowledged": False,
+                "timed_out": False,
+                "waited": False,
+            }
+
+        if state == "deduped" and await _folded_onto_settled(data, message_id):
+            # Mast folded this send onto an earlier message under the same key
+            # that is already acked, resolved or expired. The fold is a quiet
+            # card update, so nobody was paged by this call, and that earlier
+            # answer is not an answer to it.
             return {
                 "id": message_id,
                 "state": state,

@@ -194,20 +194,15 @@ class MastClient:
         status, payload = await self._request(
             "POST", self._target.send_url, data=fields
         )
-        if status == 400:
-            raise MastRejected(_message(payload, "Mast refused the send"))
-        if status == 413:
-            raise MastRejected("The message is over Mast's 16 KiB limit")
-        if status >= 500:
-            # A 502 does not prove nothing was stored: the failure can land on
-            # either side of the durability line, so a blind retry can produce a
-            # second page. Send with a dedupe key if a retry is wanted.
-            raise MastError(_message(payload, f"Mast answered {status}"))
+        _raise_for_send_status(status, payload)
         return payload
 
     async def fail(self, fields: dict[str, str]) -> dict[str, Any]:
         """Declare a vital flatline without waiting for its period to lapse."""
-        _, payload = await self._request("POST", self._target.fail_url, data=fields)
+        status, payload = await self._request(
+            "POST", self._target.fail_url, data=fields
+        )
+        _raise_for_send_status(status, payload)
         return payload
 
     async def status(self, message_id: str) -> dict[str, Any]:
@@ -216,6 +211,26 @@ class MastClient:
             raise MastError(f"{message_id!r} is not a Mast message id")
         _, payload = await self._request("GET", self._target.message_url(message_id))
         return payload
+
+
+def _raise_for_send_status(status: int, payload: dict[str, Any]) -> None:
+    """Raise for any answer to a send that is not a 2xx.
+
+    Only a 2xx means Mast took the message. Everything else has to surface as an
+    error, or a refused send reads as a delivered one with no id: a 403
+    ``over_cap`` (the channel or key is paused past the plan cap) would make
+    ``mast.page`` return at once with nobody paged.
+    """
+    if 200 <= status < 300:
+        return
+    if status == 413:
+        raise MastRejected("The message is over Mast's 16 KiB limit")
+    if 400 <= status < 500:
+        raise MastRejected(_message(payload, f"Mast refused the send ({status})"))
+    # A 502 does not prove nothing was stored: the failure can land on either
+    # side of the durability line, so a blind retry can produce a second page.
+    # Send with a dedupe key if a retry is wanted.
+    raise MastError(_message(payload, f"Mast answered {status}"))
 
 
 def _message(payload: dict[str, Any], default: str) -> str:

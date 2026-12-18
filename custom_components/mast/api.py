@@ -102,7 +102,11 @@ def parse_channel_url(raw: str) -> ChannelTarget:
     if "://" not in raw:
         raw = f"https://{raw}"
 
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+    except ValueError as err:
+        # urlsplit raises on an unbalanced IPv6 bracket in the host.
+        raise MastError("The channel URL is not a valid URL") from err
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise MastError("The channel URL must be an http(s) URL")
 

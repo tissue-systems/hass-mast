@@ -266,12 +266,11 @@ def _translate(err: MastError) -> HomeAssistantError:
 async def _folded_onto_settled(data: MastData, message_id: str) -> bool:
     """Whether a deduped send landed on a message that is already settled.
 
-    A page this instance is still watching is open by definition, and joining
-    its wait is the right answer to a repeat. Anything else is read once: if
-    the read fails, the page is tracked as usual and the poll finds out.
+    The message is read once, even when this instance is watching it: the
+    watcher polls an older page only every 30 seconds, so a page it still lists
+    as open can have been acknowledged on the phone in that gap. If the read
+    fails, the page is tracked as usual and the poll finds out.
     """
-    if any(page.message_id == message_id for page in data.watcher.open_pages):
-        return False
     try:
         record = await data.client.status(message_id)
     except MastError as err:

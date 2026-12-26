@@ -20,3 +20,7 @@ convention = "google"
 
 [lint.mccabe]
 max-complexity = 25
+
+[lint.per-file-ignores]
+# Tests drive the poll loop one tick at a time, which means reaching inside.
+"tests/**" = ["SLF001"]

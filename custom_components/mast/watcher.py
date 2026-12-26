@@ -3,13 +3,14 @@
 Mast stores a ``callback=`` URL on a message but does not fire it, so the only
 way to learn that somebody answered is to ask. Asking costs requests against the
 channel's 60-per-minute budget, which is shared with sends, so this module
-spends at most half of it and drops to the slowest rung when several pages are
-open at once.
+spends at most half of it, and when that runs short the page that has waited
+longest is polled first.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import contextlib
 from dataclasses import dataclass, field
 import logging
@@ -77,8 +78,7 @@ class MastWatcher:
         self._channel = channel_name
         self._open: dict[str, OpenPage] = {}
         self._task: asyncio.Task[None] | None = None
-        self._tokens = float(POLL_BUDGET_PER_MIN)
-        self._refilled = time.monotonic()
+        self._polled: deque[float] = deque()
         self._paused_until = 0.0
         self._listeners: list[Any] = []
         self.last_acked_by: str | None = None
@@ -160,7 +160,9 @@ class MastWatcher:
                 "id": page.message_id,
             }
         finally:
-            if waiter in page.waiters and waiter.done():
+            # The shield keeps the future pending after a timeout or a
+            # cancelled script, so it has to be taken off the page by hand.
+            if waiter in page.waiters:
                 page.waiters.remove(waiter)
 
     async def _run(self) -> None:
@@ -177,9 +179,13 @@ class MastWatcher:
 
     async def _tick(self) -> None:
         now = time.monotonic()
+        # Age is checked here and not after a poll, so a page still expires
+        # while the channel is paused or its polls keep failing.
+        for page in list(self._open.values()):
+            if now - page.sent_at > _MAX_WATCH_SECS:
+                self._settle(page, timed_out=True)
         if now < self._paused_until or not self._open:
             return
-        self._refill(now)
 
         # Oldest first, so that when the budget runs short the page that has
         # been waiting longest is still the one being watched.
@@ -187,21 +193,21 @@ class MastWatcher:
             (p for p in self._open.values() if p.due(now)), key=lambda p: p.sent_at
         )
         for page in due:
-            if self._tokens < 1.0:
+            if not self._spend(time.monotonic()):
                 return
-            self._tokens -= 1.0
             page.last_poll = now
             await self._poll(page)
+            if time.monotonic() < self._paused_until:
+                return
 
-    def _refill(self, now: float) -> None:
-        elapsed = now - self._refilled
-        if elapsed <= 0:
-            return
-        self._refilled = now
-        self._tokens = min(
-            float(POLL_BUDGET_PER_MIN),
-            self._tokens + elapsed * POLL_BUDGET_PER_MIN / 60.0,
-        )
+    def _spend(self, now: float) -> bool:
+        """Count one poll against the last 60 seconds, if there is room for it."""
+        while self._polled and now - self._polled[0] >= 60.0:
+            self._polled.popleft()
+        if len(self._polled) >= POLL_BUDGET_PER_MIN:
+            return False
+        self._polled.append(now)
+        return True
 
     async def _poll(self, page: OpenPage) -> None:
         try:
@@ -218,10 +224,6 @@ class MastWatcher:
         state = str(record.get("state") or page.state)
         changed = state != page.state
         page.state = state
-
-        if page.age > _MAX_WATCH_SECS:
-            self._settle(page, timed_out=True)
-            return
 
         if state in TERMINAL_STATES:
             self._finish(page, record)

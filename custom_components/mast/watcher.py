@@ -210,6 +210,12 @@ class MastWatcher:
         return True
 
     async def _poll(self, page: OpenPage) -> None:
+        # Checked before the request, so the cap also ends a watch whose every
+        # poll fails. A key revoked by a disconnect answers 404 from then on.
+        if page.age > _MAX_WATCH_SECS:
+            self._settle(page, timed_out=True)
+            return
+
         try:
             record = await self._client.status(page.message_id)
         except MastRateLimited as err:

@@ -32,6 +32,7 @@
     },
     "abort": {
       "already_configured": "That channel is already set up.",
+      "already_in_progress": "Another setup for this channel is already open. Finish or close that one first.",
       "reconfigure_successful": "The channel key was updated."
     }
   },

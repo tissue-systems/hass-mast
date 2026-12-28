@@ -102,7 +102,11 @@ def parse_channel_url(raw: str) -> ChannelTarget:
     if "://" not in raw:
         raw = f"https://{raw}"
 
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+    except ValueError as err:
+        # urlsplit raises on an unbalanced IPv6 bracket in the host.
+        raise MastError("The channel URL is not a valid URL") from err
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise MastError("The channel URL must be an http(s) URL")
 
@@ -167,7 +171,13 @@ class MastClient:
         except TimeoutError as err:
             raise MastError("Mast did not answer in time") from err
         except aiohttp.ClientError as err:
-            raise MastError(f"Could not reach Mast: {err}") from err
+            # aiohttp spells out the whole URL in some errors (a port out of
+            # range, an empty host), and the URL ends in the key. This message
+            # goes to the log and to the person running the action, so the key
+            # is masked, and the original is not chained because a traceback
+            # would print it.
+            detail = str(err).replace(self._target.key, f"{self._target.key[:7]}…")
+            raise MastError(f"Could not reach Mast: {detail}") from None
 
     async def validate(self) -> None:
         """Prove the key resolves, without sending anything.
